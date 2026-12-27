@@ -97,6 +97,7 @@ class Candidate(Model):
 
 class AssetPage(Model):
     id: str
+    individual: bool = False
     number: int = Field(ge=1)
     label: str
     source_svg: str | None = None
@@ -110,6 +111,8 @@ class AssetPage(Model):
 
 class Asset(Model):
     id: str
+    placement_width_mm: float | None = Field(default=None,gt=0,le=10000)
+    fit_source: bool = False
     kind: Literal['vector','raster'] = 'vector'
     pages: list[AssetPage] = Field(default_factory=list)
     selected_candidate_ids: list[str] = Field(default_factory=list)
@@ -198,6 +201,7 @@ class VersionManifest(Model):
     logo_height_mm: float = Field(ge=0)
     color: ColorMode = 'original'
     read_only: bool = False
+    preview_only: bool | None = None
 
 
 class Project(Model):

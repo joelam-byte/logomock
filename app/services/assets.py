@@ -3,6 +3,7 @@ import base64
 import io
 import re
 import shutil
+import tempfile
 import uuid
 from pathlib import Path
 from xml.etree import ElementTree as ET
@@ -33,6 +34,17 @@ def overlap(a,b):
     return max(0,min(a.x+a.w,b.x+b.w)-max(a.x,b.x))*max(0,min(a.y+a.h,b.y+b.h)-max(a.y,b.y))
 
 
+def _has_outer_dimensions(box,guides):
+    """Find adjacent dimension lines spanning the drawing on both axes."""
+    def aligned(start,length,edge,depth,line_start,span,position):
+        return (abs(start-line_start)<=length*.12
+                and abs(start+length-line_start-span)<=length*.12
+                and (edge-depth*.12<=position<=edge or edge+depth<=position<=edge+depth*1.12))
+
+    return (any(g.w>8*g.h and aligned(box.x,box.w,box.y,box.h,g.x,g.w,g.y+g.h/2) for g in guides)
+            and any(g.h>8*g.w and aligned(box.y,box.h,box.x,box.w,g.y,g.h,g.x+g.w/2) for g in guides))
+
+
 def classify_objects(items,page):
     objects=[]
     for index,item in enumerate(items):
@@ -50,14 +62,26 @@ def classify_objects(items,page):
         box=obj.box
         item=metadata[obj.id]
         thin=max(box.w,box.h)>max(0.1,min(box.w,box.h))*8
-        supports=sum(1 for other in objects if other is not obj and other.selected
-                     and not metadata[other.id].get('straight')
-                     and overlap(box,other.box)>max(area(box),0.01)*0.5)
-        if obj.selected and thin and item.get('straight') and supports<=2:
-            obj.reason='dimension'
-            obj.selected=False
+        if obj.selected and thin and item.get('straight'):
+            supports=sum(1 for other in objects if other is not obj and other.selected
+                         and not metadata[other.id].get('straight')
+                         and overlap(box,other.box)>max(area(box),0.01)*0.5)
+            if supports<=2:
+                obj.reason='dimension'
+                obj.selected=False
         if obj.reason=='dimension' and item.get('stroke') not in (None,'none'):
             dimension_paints.add(item['stroke'])
+    # A technical drawing can have its notes outside the product silhouette.
+    # Keep that enclosing shape selectable, separate from the artwork above it.
+    guides=[obj.box for obj in objects if obj.reason=='dimension']
+    if guides:
+        backdrop=max((o for o in objects if o.selected),key=lambda o:area(o.box),default=None)
+        if backdrop and (area(backdrop.box)>=area(page)*0.25 or _has_outer_dimensions(backdrop.box,guides)):
+            inside=[o for o in objects[objects.index(backdrop)+1:] if o.selected
+                    and overlap(backdrop.box,o.box)>=0.999*area(o.box)]
+            if len(inside)>=2 and area(union_box(o.box for o in inside))<0.8*area(backdrop.box):
+                backdrop.reason='background'
+                backdrop.selected=False
     for obj in objects:
         item=metadata[obj.id]
         # Outlined labels scattered across a page have sparse ink in a large bbox.
@@ -68,7 +92,7 @@ def classify_objects(items,page):
     return objects
 
 
-def group_candidates(objects):
+def group_candidates(objects, separators=()):
     remaining=[obj for obj in objects if obj.selected and obj.box.w>0 and obj.box.h>0]
     if not remaining:
         return []
@@ -86,7 +110,15 @@ def group_candidates(objects):
         )
         # Keep letters in one visual row together, but do not bridge a second
         # row such as BLACK LABEL below the main wordmark.
-        return horizontal_gap <= max(4, minimum_height * 1.5)
+        if horizontal_gap > max(4, minimum_height * 1.5):
+            return False
+        if horizontal_gap and separators:
+            left,right=sorted((first_box,second_box),key=lambda b:b.x)
+            if any(left.x+left.w<=line.x and line.x+line.w<=right.x
+                   and line.y<min(left.y+left.h,right.y+right.h)
+                   and line.y+line.h>max(left.y,right.y) for line in separators):
+                return False
+        return True
 
     groups=[]
     while remaining:
@@ -142,7 +174,8 @@ def group_page_candidates(root, objects, *, page_id, page_number):
         if obj.reason is not None:
             object_number += 1
             advisory.append((f'对象 {object_number}', [obj]))
-    for candidate in group_candidates([obj for obj in leftovers if obj.reason is None]):
+    separators=[o.box for o in objects if o.reason=='dimension' and o.box.h>8*o.box.w]
+    for candidate in group_candidates([obj for obj in leftovers if obj.reason is None],separators):
         append('', [by_id[ident] for ident in candidate.object_ids])
     for label, members in advisory:
         append(label, members)
@@ -304,7 +337,7 @@ def analyze(source,folder,engine,project_root):
                  selected_ids=chosen.object_ids,warnings=warnings)
 
 
-def _vector_objects(root, source_svg, engine, page, folder):
+def _vector_objects(root, source_svg, engine, page):
     boxes = engine.query_all(source_svg)
     items = []
     for element in svg.drawable_elements(root):
@@ -333,22 +366,56 @@ def _vector_objects(root, source_svg, engine, page, folder):
             box=dict(x=x + page.x, y=y + page.y, w=w, h=h),
         ))
     preliminary = classify_objects(items, page)
-    dimension_colors = {items[index]['stroke'] for index, obj in enumerate(preliminary) if obj.reason == 'dimension'}
-    for item in items:
-        if not item['compound'] or item['fill'] not in dimension_colors:
-            continue
-        bounds = Rect.model_validate(item['box'])
-        probe = folder / f'probe-{uuid.uuid4().hex}.svg'
-        probe.write_text(svg.select_svg(root, {item['id']}, bounds), encoding='utf-8')
-        render_preview(probe, probe.with_suffix('.png'), engine, 'vector', width=512)
-        with Image.open(probe.with_suffix('.png')) as image:
-            histogram = image.convert('RGBA').getchannel('A').histogram()
-            item['alpha_occupancy'] = sum(histogram[16:]) / (image.width * image.height)
+    dimension_colors = {item['stroke'] for item,obj in zip(items,preliminary)
+                        if obj.reason == 'dimension' and item['stroke']!='none'}
+    probes = [item for item in items if item['compound'] and item['fill'] in dimension_colors]
+    if not probes:
+        return preliminary
+    with tempfile.TemporaryDirectory(prefix='logomock-probes-',ignore_cleanup_errors=True) as tmp:
+        jobs=[]
+        for i,item in enumerate(probes):
+            bounds = Rect.model_validate(item['box'])
+            jobs.append((Path(tmp)/f'probe-{i}.png', {item['id']}, bounds))
+        _vector_previews(root,jobs,engine,512)
+        for item,(png,_,_) in zip(probes,jobs):
+            with Image.open(png) as image:
+                histogram = image.convert('RGBA').getchannel('A').histogram()
+                item['alpha_occupancy'] = sum(histogram[16:]) / (image.width * image.height)
     return classify_objects(items, page)
+
+
+def _vector_previews(root,jobs,engine,size):
+    # Process bounded batches so large drawings don't leave a full SVG per item.
+    for start in range(0,len(jobs),16):
+        batch=jobs[start:start+16]
+        # Sync clients can lock scratch files during cleanup on Windows.
+        # Only temporary cleanup is best-effort; final writes must still succeed.
+        with tempfile.TemporaryDirectory(prefix='logomock-preview-',ignore_cleanup_errors=True) as tmp:
+            sources=[]
+            for i,(_,ids,box) in enumerate(batch):
+                src=Path(tmp)/f'{i}.svg'
+                src.write_text(svg.select_svg(root,ids,box,preview_size=size),encoding='utf-8')
+                sources.append(src)
+            if len(sources)>1 and hasattr(engine,'preview_batch'):
+                engine.preview_batch(sources)
+            for src,(png,_,box) in zip(sources,batch):
+                rendered=src.with_suffix('.png')
+                if rendered.is_file() and rendered.stat().st_size:
+                    shutil.copyfile(rendered,png)  # TEMP and projects may be on different drives.
+                else:
+                    engine.svg_to_png(src,png,width=max(1,round(min(size,size*box.w/box.h))))
 
 
 def _candidate_previews(page, root, source_svg, engine, project_root, kind):
     relative = lambda path: Path(path).relative_to(project_root).as_posix()
+    if kind=='vector':
+        jobs=[]
+        for candidate in page.candidates:
+            png=Path(source_svg).with_name(f'{candidate.id}.png')
+            jobs.append((png,set(candidate.object_ids),candidate.box))
+            candidate.preview=relative(png)
+        _vector_previews(root,jobs,engine,320)
+        return
     for candidate in page.candidates:
         candidate_svg = Path(source_svg).with_name(f'{candidate.id}.svg')
         candidate_svg.write_text(svg.select_svg(root, set(candidate.object_ids), candidate.box), encoding='utf-8')
@@ -358,13 +425,24 @@ def _candidate_previews(page, root, source_svg, engine, project_root, kind):
 
 
 def analyse_svg_page(page_svg, engine, project_root, page_id, number):
-    """Analyse one converted vector page and persist its page/candidate previews."""
+    """Index drawable leaves, retaining the source tree for exact composition."""
     page_svg = Path(page_svg)
     root = svg.prefix_ids(svg.prepare_svg(page_svg), f'{page_id}--')
     page_svg.write_text(svg.serialize(root), encoding='utf-8')
     source_box = svg.view_box(root)
-    objects = _vector_objects(root, page_svg, engine, source_box, page_svg.parent)
-    page = group_page_candidates(root, objects, page_id=page_id, page_number=number)
+    boxes=engine.query_all(page_svg)
+    page=AssetPage(id=page_id,number=number,label=f'页面 {number}',individual=True)
+    for element in svg.drawable_elements(root):
+        ident=element.get('id')
+        if ident not in boxes:
+            continue
+        x,y,w,h=boxes[ident]
+        if w<=0 or h<=0:
+            continue
+        box=Rect(x=x+source_box.x,y=y+source_box.y,w=w,h=h)
+        label=svg.tag(element)
+        page.objects.append(AssetObject(id=ident,label=label,box=box,selected=False))
+        page.candidates.append(Candidate(id=ident,label=label,box=box,object_ids=[ident]))
     if not page.candidates:
         raise ValueError('未发现可用 Logo 图形，请检查文件')
     preview = page_svg.with_suffix('.png')
@@ -372,7 +450,6 @@ def analyse_svg_page(page_svg, engine, project_root, page_id, number):
     page.source_svg = page_svg.relative_to(project_root).as_posix()
     page.source_preview = preview.relative_to(project_root).as_posix()
     page.source_box = source_box
-    _candidate_previews(page, root, page_svg, engine, project_root, 'vector')
     return page
 
 
@@ -428,7 +505,7 @@ def analyse_source(source, folder, engine, project_root):
     first = next((page for page in pages if page.candidates), None)
     if first is None:
         raise ValueError('没有可用的 Logo 内容，请检查源文件或 Inkscape 设置')
-    suggested = suggested_candidate_ids(first)
+    suggested = [] if first.individual and len(pages)>1 else suggested_candidate_ids(first)
     suggested_set = set(suggested)
     selected_ids = [
         object_id
@@ -438,11 +515,14 @@ def analyse_source(source, folder, engine, project_root):
     ]
     fallback = next((candidate for candidate in first.candidates if candidate.id not in suggested_set), first.candidates[0])
     selected_boxes = [candidate.box for candidate in first.candidates if candidate.id in suggested_set]
-    size_box = union_box(selected_boxes or [fallback.box])
+    # An arbitrary first leaf may be a hairline dimension, not the mark.
+    size_box = union_box(selected_boxes or [first.source_box if first.individual else fallback.box])
     for page in pages:
         for obj in page.objects:
             obj.selected = obj.id in selected_ids
-    if suggested:
+    if first.individual:
+        warnings=[]
+    elif suggested:
         warnings.append('已暂选唯一的 Logo 内容；尺寸线、背景和其他分离内容仍可恢复选择。')
     elif sum(len(page.candidates) for page in pages) > 1:
         warnings.append('发现多个候选内容，暂不自动选择；请在画布中选择需要使用的 Logo。')
@@ -458,8 +538,7 @@ def analyse_source(source, folder, engine, project_root):
     )
 
 
-def apply_candidates(asset, candidate_ids, project_root, engine):
-    """Compose only server-known candidate objects into one clean SVG and PNG."""
+def _selection(asset,candidate_ids):
     if not isinstance(candidate_ids, list) or not candidate_ids or any(not isinstance(item, str) for item in candidate_ids):
         raise ValueError('请选择一个或多个有效候选内容')
     if len(candidate_ids) != len(set(candidate_ids)):
@@ -470,19 +549,33 @@ def apply_candidates(asset, candidate_ids, project_root, engine):
     selected_pages = {candidates[candidate_id][0].id for candidate_id in candidate_ids}
     if len(selected_pages) != 1:
         raise ValueError('一次只能从一个页面选择 Logo 内容')
-    selected_by_page = {}
     selected_ids = []
     boxes = []
     for candidate_id in candidate_ids:
         page, candidate = candidates[candidate_id]
-        selected_by_page.setdefault(page.id, []).extend(candidate.object_ids)
         selected_ids.extend(candidate.object_ids)
         boxes.append(candidate.box)
     bounds = union_box(boxes)
     if min(bounds.w, bounds.h) <= 0:
         raise ValueError('Logo 的宽、高必须大于零')
+    if not page.source_svg or not page.source_box:
+        raise ValueError('所选页面无法读取')
+    return page,selected_ids,bounds
+
+
+def selection_preview(asset,candidate_ids,project_root):
+    page,ids,bounds=_selection(asset,candidate_ids)
+    if not page.individual or asset.kind!='vector':
+        raise ValueError('请选择矢量图形')
+    root=svg.prepare_svg(Path(project_root)/page.source_svg)
+    return svg.select_svg(root,set(ids),bounds,preview_size=960)
+
+
+def apply_candidates(asset, candidate_ids, project_root, engine):
+    """Compose only server-known candidate objects into one clean SVG and PNG."""
+    page,selected_ids,bounds=_selection(asset,candidate_ids)
     token = uuid.uuid4().hex
-    target_parent = Path(project_root) / Path(asset.pages[0].source_svg).parent
+    target_parent = Path(project_root) / Path(page.source_svg).parent
     target = target_parent / f'clean-{token}.svg'
     composed = ET.Element(
         f'{{{svg.SVG}}}svg',
@@ -490,19 +583,14 @@ def apply_candidates(asset, candidate_ids, project_root, engine):
         height=svg.number(bounds.h),
         viewBox=f'0 0 {svg.number(bounds.w)} {svg.number(bounds.h)}',
     )
-    for page in asset.pages:
-        identifiers = selected_by_page.get(page.id)
-        if not identifiers:
-            continue
-        if not page.source_svg or not page.source_box:
-            raise ValueError('所选页面无法读取')
-        root = svg.prepare_svg(Path(project_root) / page.source_svg)
-        page_bounds = union_box(obj.box for obj in page.objects if obj.id in set(identifiers))
-        fragment = ET.fromstring(svg.select_svg(root, set(identifiers), page_bounds))
-        fragment.set('x', svg.number(page_bounds.x - bounds.x))
-        fragment.set('y', svg.number(page_bounds.y - bounds.y))
-        fragment.set('width', svg.number(page_bounds.w))
-        fragment.set('height', svg.number(page_bounds.h))
+    root=svg.prepare_svg(Path(project_root)/page.source_svg)
+    chosen=set(selected_ids)
+    fragment=ET.fromstring(svg.select_svg(root,chosen,bounds))
+    if asset.kind=='raster':
+        composed=fragment
+    else:
+        fragment.set('x','0')
+        fragment.set('y','0')
         composed.append(fragment)
     target.write_text(svg.serialize(composed), encoding='utf-8')
     preview = target.with_suffix('.png')
@@ -515,7 +603,7 @@ def apply_candidates(asset, candidate_ids, project_root, engine):
     result.selected_ids = selected_ids
     for page in result.pages:
         for obj in page.objects:
-            obj.selected = obj.id in selected_ids
+            obj.selected = obj.id in chosen
     return result, target.relative_to(project_root).as_posix(), preview.relative_to(project_root).as_posix()
 
 

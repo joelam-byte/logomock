@@ -185,7 +185,7 @@ def candidate_seed_ids(root):
     return seeds
 
 
-def select_svg(root, selected_ids, box):
+def select_svg(root, selected_ids, box, *, preview_size=None):
     result=copy.deepcopy(root)
     available={n.get('id') for n in drawable_elements(result)}
     if not selected_ids or not set(selected_ids)<=available:
@@ -227,8 +227,14 @@ def select_svg(root, selected_ids, box):
         definitions=ET.Element(f'{{{SVG}}}defs')
         definitions.append(reference)
         result.insert(0,definitions)
-    for node in drawable_elements(result):
-        if node.get('id') not in selected_ids:
+    hidden={node for node in drawable_elements(result) if node.get('id') not in selected_ids}
+    # Only prune disposable previews without selectors or references to other shapes.
+    if preview_size and not uses and not any(tag(n) in {'style','textPath','mpath'} for n in result.iter()):
+        for parent in result.iter():
+            if len(parent):
+                parent[:]=[child for child in parent if child not in hidden]
+    else:
+        for node in hidden:
             node.set('display','none')
             node.set('style',node.get('style','')+';display:none!important')
     original=view_box(root)
@@ -239,6 +245,11 @@ def select_svg(root, selected_ids, box):
     cropped=ET.Element(f'{{{SVG}}}svg',width=number(box.w),height=number(box.h),
                        viewBox=' '.join(number(v) for v in (box.x,box.y,box.w,box.h)))
     cropped.append(result)
+    if preview_size:
+        scale=preview_size/max(box.w,box.h)
+        cropped.set('width',str(max(1,round(box.w*scale))))
+        cropped.set('height',str(max(1,round(box.h*scale))))
+        cropped.set('preserveAspectRatio','none')
     return serialize(cropped)
 
 

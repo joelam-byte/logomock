@@ -1,13 +1,14 @@
 """A production placement image with only factory-relevant dimension chains."""
+
 from pathlib import Path
 
-from PIL import ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from app.services import customer_export, dimension, selection_png
 
 
-DIM_COLOR = (226, 75, 74, 255)
-EXTENSION_COLOR = (226, 75, 74, 190)
+DIM_COLOR = (166, 41, 49, 255)
+EXTENSION_COLOR = (166, 41, 49, 190)
 
 
 def _label(value: float) -> str:
@@ -47,100 +48,102 @@ def annotation_plan(frame, scheme, *, pixels_per_mm: float) -> list[dict]:
 
 
 def _font(image):
-    size = max(15, min(26, round(image.width * 0.027)))
-    for path in (Path('C:/Windows/Fonts/segoeui.ttf'), Path('C:/Windows/Fonts/msyh.ttc')):
+    size = max(15, min(26, round(image.width * 0.019)))
+    for path in (Path('C:/Windows/Fonts/seguisb.ttf'), Path('C:/Windows/Fonts/msyh.ttc')):
         if path.is_file():
             return ImageFont.truetype(str(path), size)
     return ImageFont.load_default(size=size)
 
 
-def _text_size(draw, text, font):
-    left, top, right, bottom = draw.textbbox((0, 0), text, font=font)
-    return right - left, bottom - top
-
-
-def _label_layout(item, *, axis, line, draw, font):
-    (x0, y0), (x1, y1) = item['start'], item['end']
-    width, height = _text_size(draw, item['label'], font)
-    spacing = 12
-    padding = 4
-    if axis == 'horizontal':
-        text_x = (x0 + x1 - width) / 2
-        text_y = line - height - spacing if line <= min(y0, y1) else line + spacing
-    else:
-        text_x = line + spacing if line >= max(x0, x1) else line - width - spacing
-        text_y = (y0 + y1 - height) / 2
-    return {
-        **item,
-        'axis': axis,
-        'line': line,
-        'text_position': (text_x, text_y),
-        'label_box': (
-            round(text_x - padding), round(text_y - padding),
-            round(text_x + width + padding), round(text_y + height + padding),
-        ),
-    }
-
-
 def dimension_layout(image, frame, scheme, *, pixels_per_mm: float) -> list[dict]:
-    """Return fully separated line and label geometry for placement PNGs."""
-    draw = ImageDraw.Draw(image)
-    font = _font(image)
     plan = annotation_plan(frame, scheme, pixels_per_mm=pixels_per_mm)
     logo = scheme.logo_px
-    gap = max(14, round(min(image.size) * 0.025))
-    return [
-        _label_layout(plan[0], axis='horizontal', line=logo.y - gap, draw=draw, font=font),
-        _label_layout(plan[1], axis='vertical', line=logo.x + logo.w + gap, draw=draw, font=font),
-        _label_layout(plan[2], axis='horizontal', line=logo.y + logo.h + gap, draw=draw, font=font),
-        _label_layout(plan[3], axis='vertical', line=logo.x - gap, draw=draw, font=font),
-    ]
+    font = _font(image)
+    gap = round(font.size * 1.45)
+    x, y = logo.x, logo.y
+    right, bottom = x + logo.w, y + logo.h
+    # Put width and horizontal clearance on one chain, away from the vertical gap.
+    top_gap = plan[1]['start'][1] == frame.y
+    left_gap = plan[0]['start'][0] == frame.x
+    side = 1 if top_gap else -1
+    edge = bottom if top_gap else y
+    horizontal = edge + side * gap
+    vertical = right + gap if left_gap else x - gap
+    clearance = x - gap if left_gap else right + gap
+    for i, item in enumerate(plan):
+        along_x = i in (0, 2)
+        line = horizontal if along_x else clearance if i == 1 else vertical
+        base = edge if along_x else x if line < x else right
+        axis = 0 if along_x else 1
+        a, b = item['start'][axis], item['end'][axis]
+        l, t, r, d = font.getbbox(item['label'])
+        w, h = r - l + 12, d - t + 10
+        mid = (a + b) / 2
+        if along_x:
+            cx = max(w/2 + 4, min(mid, image.width - w/2 - 4))
+            cy = line + side * (h / 2 + 6)
+        else:
+            shift = (-1 if line < x else 1) * (w / 2 + 6)
+            cx, cy = line + shift, mid
+            if cx - w/2 < 0 or cx + w/2 > image.width:
+                # The clearance can be labelled inward when the text fits
+                # entirely above/below the logo and clear of the other chain.
+                if i == 1 and (mid < y - h/2 or mid > bottom + h/2):
+                    cx = line - shift
+        # Short spans share an endpoint. Stagger their labels outward.
+        while any(abs(cx - px) < (w + pw)/2 + 4 and abs(cy - py) < (h + ph)/2 + 4
+                  for px, py, pw, ph in (other['bounds'] for other in plan[:i])):
+            cy += side * (h + 5)
+        item.update(axis='horizontal' if along_x else 'vertical', line=line,
+                    base=base, span=(a, b), bounds=(cx, cy, w, h),
+                    label_box=(round(cx-w/2), round(cy-h/2), round(cx+w/2), round(cy+h/2)),
+                    text_position=(round(cx-(l+r)/2), round(cy-(t+d)/2)))
+    return plan
 
 
-def _draw_label(draw, item, font):
-    draw.rounded_rectangle(item['label_box'], radius=3, fill=(255, 255, 255, 255))
-    draw.text(item['text_position'], item['label'], fill=DIM_COLOR, font=font)
+def _draw_dimension(draw, item, font, offset):
+    a, b = item['span']
+    line, base = item['line'], item['base']
+    direction = 1 if line > base else -1
 
+    def point(u, v):
+        x, y = (u, v) if item['axis'] == 'horizontal' else (v, u)
+        return round(x) + offset[0], round(y) + offset[1]
 
-def _h_dimension(draw, item, font):
-    (x0, y0), (x1, y1) = item['start'], item['end']
-    line_y = item['line']
-    draw.line((x0, y0, x0, line_y), fill=EXTENSION_COLOR, width=2)
-    draw.line((x1, y1, x1, line_y), fill=EXTENSION_COLOR, width=2)
-    draw.line((x0, line_y, x1, line_y), fill=DIM_COLOR, width=3)
-    arrow = 6
-    direction = 1 if x1 >= x0 else -1
-    draw.polygon([(x0, line_y), (x0 + direction * arrow, line_y - 3), (x0 + direction * arrow, line_y + 3)], fill=DIM_COLOR)
-    draw.polygon([(x1, line_y), (x1 - direction * arrow, line_y - 3), (x1 - direction * arrow, line_y + 3)], fill=DIM_COLOR)
-    _draw_label(draw, item, font)
-
-
-def _v_dimension(draw, item, font):
-    (x0, y0), (x1, y1) = item['start'], item['end']
-    line_x = item['line']
-    draw.line((x0, y0, line_x, y0), fill=EXTENSION_COLOR, width=2)
-    draw.line((x1, y1, line_x, y1), fill=EXTENSION_COLOR, width=2)
-    draw.line((line_x, y0, line_x, y1), fill=DIM_COLOR, width=3)
-    arrow = 6
-    direction = 1 if y1 >= y0 else -1
-    draw.polygon([(line_x, y0), (line_x - 3, y0 + direction * arrow), (line_x + 3, y0 + direction * arrow)], fill=DIM_COLOR)
-    draw.polygon([(line_x, y1), (line_x - 3, y1 - direction * arrow), (line_x + 3, y1 - direction * arrow)], fill=DIM_COLOR)
-    _draw_label(draw, item, font)
+    length = max(10, round(font.size * .65))
+    half = max(2, round(length * .22))
+    width = max(1, round(font.size / 14))
+    draw.line((point(a, line), point(b, line)), fill=DIM_COLOR, width=width)
+    for end, other in ((a, b), (b, a)):
+        draw.line((point(end, base + direction*4), point(end, line + direction*4)),
+                  fill=EXTENSION_COLOR, width=1)
+        sign = 1 if other > end else -1
+        if abs(a-b) < 2*length + 2:
+            sign *= -1
+        tail = end + sign * length
+        draw.polygon((point(end, line), point(tail, line-half), point(tail, line+half)), fill=DIM_COLOR)
 
 
 def render(bag_path, logo_path, frame, scheme, *, pixels_per_mm: float):
-    """Render a product image, Logo, and four visible factory dimensions."""
-    image = selection_png.render(
-        bag_path,
-        logo_path,
-        scheme,
-        tint=customer_export.tint_logo,
-    )
-    draw = ImageDraw.Draw(image)
+    image = selection_png.render(bag_path, logo_path, scheme, tint=customer_export.tint_logo)
     font = _font(image)
     plan = dimension_layout(image, frame, scheme, pixels_per_mm=pixels_per_mm)
-    _h_dimension(draw, plan[0], font)
-    _v_dimension(draw, plan[1], font)
-    _h_dimension(draw, plan[2], font)
-    _v_dimension(draw, plan[3], font)
-    return image
+    boxes = [item['label_box'] for item in plan]
+    left = max(0, 4 - min(box[0] for box in boxes))
+    top = max(0, 4 - min(box[1] for box in boxes))
+    right = max(0, max(box[2] for box in boxes) + 4 - image.width)
+    bottom = max(0, max(box[3] for box in boxes) + 4 - image.height)
+    if max(left, top, right, bottom) > 512:
+        raise ValueError('标注超出产品图范围，请检查印标区域和 Logo 位置')
+    if any((left, top, right, bottom)):
+        image = ImageOps.expand(image, (left, top, right, bottom), fill='white')
+    overlay = Image.new('RGBA', image.size)
+    draw = ImageDraw.Draw(overlay)
+    for item in plan:
+        _draw_dimension(draw, item, font, (left, top))
+    for item in plan:
+        x0, y0, x1, y1 = item['label_box']
+        x, y = item['text_position']
+        draw.rounded_rectangle((x0+left, y0+top, x1+left, y1+top), radius=3, fill=(255, 255, 255, 189))
+        draw.text((x+left, y+top), item['label'], fill=DIM_COLOR, font=font)
+    return Image.alpha_composite(image, overlay)

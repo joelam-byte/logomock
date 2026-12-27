@@ -194,11 +194,33 @@ def test_customer_export_render_failure_leaves_no_version_or_customer_png(client
     project = ready_project(client)
 
     response = client.post('/api/projects/sample/customer-export', json={'revision': project['revision']})
-
     assert response.json()['ok'] is False
     assert data(client.get('/api/projects/sample/versions')) == []
     assert data(client.get('/api/projects/sample'))['next_version_number'] == 1
     assert not (repo.PROJECTS_DIR / 'sample' / 'output' / 'customer-confirmations').exists()
+
+
+def ready_vector_project(client):
+    ready_project(client)
+    project = repo.load('sample')
+    source = repo.project_dir('sample') / 'input' / 'blue.svg'
+    source.write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20">'
+                      '<path fill="blue" d="M0 0H40V20H0Z"/></svg>', encoding='utf8')
+    project.inputs.logo_source = project.inputs.logo_svg = 'input/blue.svg'
+    project.asset.kind = 'vector'
+    return repo.save('sample', project).model_dump()
+
+
+def test_raster_versions_allow_confirmation_only(client):
+    project = ready_project(client)
+    version = data(client.post('/api/projects/sample/customer-export', json={
+        'revision': project['revision'],
+    }))['version']
+    assert version['preview_only']
+    assert data(client.get('/api/projects/sample/versions'))[0]['preview_only']
+    response = client.post(f"/api/projects/sample/versions/{version['version_id']}/production-export").json()
+    assert not response['ok'] and '仅用于效果图' in response['error']['message']
+    assert not (repo.project_dir('sample') / 'output' / 'production').exists()
 
 
 def test_version_production_export_writes_only_the_three_factory_files(client, monkeypatch):
@@ -211,7 +233,7 @@ def test_version_production_export_writes_only_the_three_factory_files(client, m
             Path(pdf).write_bytes(b'%PDF-1.4\nfactory test\n')
 
     monkeypatch.setattr(export_router, 'get_engine', lambda: Engine())
-    project = ready_project(client)
+    project = ready_vector_project(client)
     delivered = data(client.post('/api/projects/sample/customer-export', json={
         'revision': project['revision'], 'filename': 'customer.png',
     }))
@@ -250,14 +272,14 @@ def test_production_export_replaces_legacy_cached_factory_files(client, monkeypa
 
     engine = Engine()
     monkeypatch.setattr(export_router, 'get_engine', lambda: engine)
-    project = ready_project(client)
+    project = ready_vector_project(client)
     delivered = data(client.post('/api/projects/sample/customer-export', json={
         'revision': project['revision'], 'filename': 'customer.png',
     }))
     folder = repo.PROJECTS_DIR / 'sample' / 'output' / 'production' / delivered['version']['version_id']
     folder.mkdir(parents=True)
     (folder / 'Logo尺寸稿.svg').write_text(
-        '<svg data-logomock-spec="source-page-v2" viewBox="0 0 100 60"/>',
+        '<svg data-logomock-spec="source-page-v5" viewBox="0 0 100 60"/>',
         encoding='utf-8',
     )
     (folder / 'Logo尺寸稿.pdf').write_bytes(b'%PDF-1.4\nlegacy\n')
@@ -268,7 +290,7 @@ def test_production_export_replaces_legacy_cached_factory_files(client, monkeypa
     ))
 
     assert engine.calls == 1
-    assert 'data-logomock-spec="source-page-v3"' in (folder / 'Logo尺寸稿.svg').read_text(encoding='utf-8')
+    assert 'data-logomock-spec="source-page-v6"' in (folder / 'Logo尺寸稿.svg').read_text(encoding='utf-8')
     assert result['files'][0].endswith('/Logo尺寸稿.svg')
 
 
@@ -285,7 +307,7 @@ def test_production_placement_marks_nearest_clearances_and_logo_width_height(tmp
 
     image = placement_png.render(bag, logo, frame, scheme, pixels_per_mm=2)
 
-    red_pixels = sum(pixel[:3] == (226, 75, 74) for pixel in image.get_flattened_data())
+    red_pixels = sum(pixel[:3] == placement_png.DIM_COLOR[:3] for pixel in image.get_flattened_data())
     assert red_pixels > 100
     assert image.getpixel((400, 100))[:3] == (255, 255, 255)
     plan = placement_png.annotation_plan(frame, scheme, pixels_per_mm=2)
@@ -383,4 +405,94 @@ def test_placement_labels_are_separated_from_their_dimension_lines(tmp_path):
         else:
             assert right + 4 <= item['line'] or left >= item['line'] + 4
         padding = (left + 2, (top + bottom) // 2)
-        assert image.convert('RGB').getpixel(padding) == (255, 255, 255)
+        assert image.getpixel(padding) == (199, 199, 199, 255)
+        font = placement_png._font(image)
+        x, y = item['text_position']
+        l, t, r, b = font.getbbox(item['label'])
+        assert abs(2*x+l+r-left-right) <= 2
+        assert abs(2*y+t+b-top-bottom) <= 2
+
+
+@pytest.mark.parametrize('mode', ['original', 'black', 'gray', 'white'])
+def test_sheet_dark_canvas_only_for_explicit_white(tmp_path, mode):
+    source = logo(tmp_path)
+    source.write_text(source.read_text().replace('fill="red"', 'fill="white"'))
+    scheme = Scheme(color=mode, size_mm={'w': 40, 'h': 20})
+    root = ET.fromstring(spec_svg.build(source, scheme))
+    dark = mode == 'white'
+    assert len(root.findall('.//' + NS + 'rect')) == (2 if dark else 1)
+    if dark:
+        assert [node.get('id') for node in root] == ['PROOF_ONLY_REMOVE_BEFORE_PRINT', 'LOGO', 'DIMENSIONS']
+        backing = root[0].find(NS + 'rect')
+        assert backing.get('fill') == '#505357'
+        assert [backing.get(k) for k in ('x', 'y', 'width', 'height')] == root.get('viewBox').split()
+        assert '生产前请删除灰底和标注' in ''.join(root[2].itertext())
+        assert len(root[1]) == 1 and root[1][0].get('id') == 'art'
+    assert root.find('.//' + NS + 'line').get('stroke') == ('#ff8585' if dark else '#a62931')
+    assert '#505357' not in spec_svg.build(source, scheme, proof=True)
+
+
+def test_white_vector_has_separate_svg_backing_and_print_off_layer_in_pdf(client):
+    from pypdf import PdfReader
+
+    if not get_engine().available():
+        pytest.skip('Real Inkscape PDF test requires Inkscape')
+    project = ready_vector_project(client)
+    project['schemes'][0]['color'] = 'white'
+    saved = data(client.put('/api/projects/sample', json=project))
+    version = data(client.post('/api/projects/sample/customer-export', json={
+        'revision': saved['revision'],
+    }))['version']
+    result = data(client.post(
+        f"/api/projects/sample/versions/{version['version_id']}/production-export"
+    ))
+    svg, pdf, placement = [repo.PROJECTS_DIR / 'sample' / f for f in result['files']]
+    assert len(list(svg.parent.iterdir())) == 3
+    root = ET.parse(svg).getroot()
+    assert root[0][0].get('fill') == '#505357'
+    assert not root[1].findall('.//' + NS + 'rect')
+    assert root.find('.//' + NS + 'path').get('fill') == '#ffffff'
+    reader = PdfReader(pdf)
+    props = reader.root_object['/OCProperties']
+    assert props['/OCGs'][0].get_object()['/Usage']['/Print']['/PrintState'] == '/OFF'
+    assert props['/D']['/AS'][0]['/Event'] == '/Print'
+    page = reader.pages[0]
+    stream = page.get_contents().get_data()
+    assert stream.startswith(b'/OC /LMProof BDC')
+    rect = stream.split(b' rg ', 1)[1].split(b' re f', 1)[0]
+    assert list(map(float, rect.split())) == pytest.approx([0, 0, float(page.mediabox.width), float(page.mediabox.height)])
+    assert len(reader.pages[0].images) == 0
+
+
+def test_placement_chain_has_gaps_and_extends_for_corner_labels(tmp_path):
+    bag, logo = tmp_path / 'bag.png', tmp_path / 'logo.png'
+    Image.new('RGB', (800, 400), 'yellow').save(bag)
+    Image.new('RGBA', (40, 20), 'black').save(logo)
+    frame = Frame(x=400, y=0, w=400, h=120)
+    scheme = Scheme(logo_px={'x': 632, 'y': 8, 'w': 160, 'h': 80}, size_mm={'w': 40, 'h': 20})
+    result = placement_png.render(bag, logo, frame, scheme, pixels_per_mm=4)
+    assert result.width > 800
+    plan = placement_png.dimension_layout(result, frame, scheme, pixels_per_mm=4)
+    assert plan[0]['line'] == plan[2]['line']
+    assert plan[0]['base'] == plan[2]['base'] == 88
+    assert plan[1]['line'] > 792
+    assert plan[3]['line'] < 632
+
+
+def test_continue_editing_after_confirmation_preserves_previous_snapshot(client):
+    path = '/api/projects/sample'
+    draft = ready_project(client)
+    draft['schemes'][0]['placement_locked'] = True
+    draft['frames'][0]['locked'] = draft['calibration']['locked'] = True
+    repo.atomic_write_json(repo.project_dir('sample') / 'project.json', draft)
+    for number, left in enumerate([20, 35], 1):
+        current = data(client.get(path))
+        assert 'placement_locked' not in current['schemes'][0]
+        assert current['frames'][0]['locked'] and current['calibration']['locked']
+        current['schemes'][0]['offset_mm']['left'] = left
+        saved = data(client.put(path, json=current))
+        result = data(client.post(path + '/customer-export', json={'revision': saved['revision']}))
+        assert result['version']['number'] == number
+    for number, left in enumerate([20, 35], 1):
+        _, snapshot = export_router.versions.load_version('sample', f'version-{number:04d}')
+        assert snapshot.schemes[0].offset_mm.left == left

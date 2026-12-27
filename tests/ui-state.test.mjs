@@ -2,6 +2,52 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { nextPrimaryAction, canCustomerExport, suggestedFilename, selectedProjectName, taskActionState } from '../web/workspace/state.mjs';
 import { pageSelections, selectionForPage, togglePageCandidate, previewLayout, candidatesIntersecting, candidateAtPoint, clearPageSelection, pickerReady } from '../web/workspace/assets.mjs';
+import {candidateBounds,localDimensions,fullyContained,mergeMarquee,zoomView,panView} from '../web/workspace/assets.mjs';
+
+test('local preview keeps the cursor anchor and pans in screen pixels without moving artwork',()=>{
+ const box={x:0,y:0,w:480,h:380},at={x:120,y:95};
+ let view=zoomView(box,null,at,-1);
+ assert.equal((at.x-view.x)/view.w,.25);
+ assert.equal((at.y-view.y)/view.h,.25);
+ assert.equal(zoomView(box,view,at,1),null);
+ const moved=panView(view,20,-10,.5);
+ assert.deepEqual(moved,{x:-16,y:39,w:384,h:304});
+ const part={id:'art',box:{x:120,y:95,w:20,h:10}};
+ const rect={x:moved.x+68/.5,y:moved.y+28/.5,w:10/.5,h:5/.5};
+ assert.deepEqual(fullyContained([part],rect),[part]);
+ for(let i=0;i<25;i++)view=zoomView(box,view,at,-1);
+ assert.equal(view.w,15);
+ assert.deepEqual(box,{x:0,y:0,w:480,h:380});
+});
+
+test('individual artwork requires complete enclosure on both axes, including thin strokes',()=>{
+ const mark={id:'letter',box:{x:10,y:20,w:10,h:10}};
+ const line={id:'line',box:{x:11,y:24,w:6,h:.2}};
+ const bg={id:'bg',box:{x:0,y:0,w:400,h:200}};
+ const parts=[mark,line,bg];
+ assert.deepEqual(fullyContained(parts,mark.box),[mark,line]);
+ for(const edge of [{x:10.01},{y:20.01},{w:9.99},{h:9.99}]){
+  assert.deepEqual(fullyContained(parts,{...mark.box,...edge}),[line]);
+ }
+ const picked=mergeMarquee(new Set(['seal']),fullyContained(parts,mark.box));
+ const clean=mergeMarquee(picked,fullyContained(parts,line.box),true);
+ assert.deepEqual([...clean],['seal','letter']);
+ assert.ok(picked.has('line'));
+});
+
+test('partial dimensions use original geometry and include whitespace between parts',()=>{
+ for(const scale of [1,.6684,.21]){
+  const piece=(x,y,w,h)=>({box:{x:x*scale,y:y*scale,w:w*scale,h:h*scale}});
+  const [mark,art,caption]=[piece(0,0,15,15),piece(30,20,70,45),piece(40,75,50,5)];
+  const all=candidateBounds([mark,art,caption]);
+  const result=localDimensions(all,[art],'w',105);
+  assert.ok(Math.abs(result.w-150)<1e-8&&Math.abs(result.h-120)<1e-8);
+  const multi=localDimensions(all,[art,caption],'h',90);
+  assert.ok(Math.abs(multi.w-150)<1e-8&&Math.abs(multi.partW-105)<1e-8);
+  assert.equal(localDimensions(all,[],'h',20),null);
+  assert.equal(localDimensions(all,[art],'w',0),null);
+ }
+});
 import { formatVersionLabel, versionActionState } from '../web/workspace/versions.mjs';
 import * as persistence from '../web/workspace/persistence.mjs';
 
@@ -108,6 +154,20 @@ test('drag selection returns only candidates intersecting the current source rec
   ], { x: 5, y: 5, w: 80, h: 40 });
 
   assert.deepEqual(selected.map(item => item.id), ['m', 'e']);
+});
+
+test('marquee excludes surrounding paper and nearby guides but retains selectable artwork',()=>{
+  const part=(id,x,y,w,h,reason)=>({id,box:{x,y,w,h},object_ids:[id],reason});
+  const parts=[part('bg',0,0,400,200,'background'),part('art',50,40,80,30),
+    part('seal',12,12,20,20),part('vertical',132,40,1,30,'dimension'),
+    part('horizontal',50,72,80,1,'dimension'),part('note',138,45,25,8)];
+  const pick=(x,y,w,h)=>candidatesIntersecting(parts,{x,y,w,h},parts).map(c=>c.id);
+  assert.deepEqual(pick(45,36,97,42),['art']);
+  assert.deepEqual(pick(10,10,132,68),['art','seal']);
+  assert.deepEqual(pick(131,38,4,35),['vertical']);
+  assert.equal(candidateAtPoint(parts,{x:300,y:100}).id,'bg');
+  const mark=[parts[1],parts[4]];
+  assert.equal(candidatesIntersecting(mark,{x:40,y:30,w:100,h:60},mark).length,2);
 });
 
 test('thin candidates receive a usable hit area and win over larger overlapping candidates', () => {

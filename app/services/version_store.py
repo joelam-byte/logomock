@@ -55,6 +55,13 @@ def _read_manifest(name: str, version_id: str) -> VersionManifest:
         or not project.safe_file(name, manifest.snapshot_path).is_file()
     ):
         raise AppError(INVALID_PAYLOAD, '版本存档已损坏，无法读取')
+    if manifest.preview_only is None:
+        # Older manifests predate this flag. Never infer it from the current draft.
+        try:
+            snapshot = Project.model_validate_json(project.safe_file(name, manifest.snapshot_path).read_bytes())
+            manifest.preview_only = bool(snapshot.asset and snapshot.asset.kind == 'raster')
+        except (OSError, ValueError):
+            manifest.preview_only = True
     return manifest
 
 
@@ -109,6 +116,7 @@ def legacy_manifests(name: str) -> list[VersionManifest]:
                 logo_height_mm=scheme.size_mm.h if scheme else 0,
                 color=scheme.color if scheme and scheme.color in {'original', 'black', 'white', 'gray'} else 'original',
                 read_only=True,
+                preview_only=bool(snapshot.asset and snapshot.asset.kind == "raster"),
             ))
         except (OSError, ValidationError, ValueError):
             continue
@@ -207,6 +215,7 @@ def commit_version(
                 preview_path=preview_path,
                 snapshot_path=snapshot_path,
                 output_filename=output_filename,
+                preview_only=bool(source.asset and source.asset.kind == "raster"),
                 logo_width_mm=source.schemes[0].size_mm.w if source.schemes else 0,
                 logo_height_mm=source.schemes[0].size_mm.h if source.schemes else 0,
                 color=(

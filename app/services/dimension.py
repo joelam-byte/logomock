@@ -25,10 +25,10 @@ def fmt_mm(v, ndigits=2):
 
 
 # 尺寸链视觉参数（SVG 用户单位：spec 为 mm，placement 为像素）
-ARROW = 1.6          # 箭头半长
+ARROW = 2.0          # 箭头半长
 TEXT_H = 4.0         # 尺寸文字高度
-DIM_COLOR = "#e24b4a"  # 尺寸链主色
-TEXT_COLOR = "#1f2933"
+DIM_COLOR = "#a62931"  # 尺寸链主色
+TEXT_COLOR = "#a62931"
 
 
 def _n(v):
@@ -58,17 +58,17 @@ def h_dim(x0, x1, y_line, y_obj, label):
     parts = [
         # 延长线（对象底边 → 尺寸线下方）
         f'<line x1="{_n(x0)}" y1="{_n(y_obj)}" x2="{_n(x0)}" y2="{_n(ext)}" '
-        f'stroke="{DIM_COLOR}" stroke-width="0.35" stroke-dasharray="2,1.5"/>',
+        f'stroke="{DIM_COLOR}" stroke-width="0.15"/>',
         f'<line x1="{_n(x1)}" y1="{_n(y_obj)}" x2="{_n(x1)}" y2="{_n(ext)}" '
-        f'stroke="{DIM_COLOR}" stroke-width="0.35" stroke-dasharray="2,1.5"/>',
+        f'stroke="{DIM_COLOR}" stroke-width="0.15"/>',
         # 尺寸线
         f'<line x1="{_n(x0)}" y1="{_n(y_line)}" x2="{_n(x1)}" y2="{_n(y_line)}" '
-        f'stroke="{DIM_COLOR}" stroke-width="0.35"/>',
+        f'stroke="{DIM_COLOR}" stroke-width="0.22"/>',
         # 箭头（两端向外）
-        _arrow(f"{_n(x0)},{_n(y_line)} {_n(x0 + ARROW)},{_n(y_line - ARROW / 2)} "
-               f"{_n(x0 + ARROW)},{_n(y_line + ARROW / 2)}"),
-        _arrow(f"{_n(x1)},{_n(y_line)} {_n(x1 - ARROW)},{_n(y_line - ARROW / 2)} "
-               f"{_n(x1 - ARROW)},{_n(y_line + ARROW / 2)}"),
+        _arrow(f"{_n(x0)},{_n(y_line)} {_n(x0 + ARROW)},{_n(y_line - ARROW / 4)} "
+               f"{_n(x0 + ARROW)},{_n(y_line + ARROW / 4)}"),
+        _arrow(f"{_n(x1)},{_n(y_line)} {_n(x1 - ARROW)},{_n(y_line - ARROW / 4)} "
+               f"{_n(x1 - ARROW)},{_n(y_line + ARROW / 4)}"),
         # 文字
         f'<text x="{_n(cx)}" y="{_n(y_line - 1.2)}" font-family="Arial" '
         f'font-size="{TEXT_H}" fill="{TEXT_COLOR}" text-anchor="middle">{_esc(label)}</text>',
@@ -91,17 +91,17 @@ def v_dim(y0, y1, x_line, x_obj, label, text_side="right"):
     parts = [
         # 延长线（对象边 → 尺寸线外侧）
         f'<line x1="{_n(x_obj)}" y1="{_n(y0)}" x2="{_n(ext)}" y2="{_n(y0)}" '
-        f'stroke="{DIM_COLOR}" stroke-width="0.35" stroke-dasharray="2,1.5"/>',
+        f'stroke="{DIM_COLOR}" stroke-width="0.15"/>',
         f'<line x1="{_n(x_obj)}" y1="{_n(y1)}" x2="{_n(ext)}" y2="{_n(y1)}" '
-        f'stroke="{DIM_COLOR}" stroke-width="0.35" stroke-dasharray="2,1.5"/>',
+        f'stroke="{DIM_COLOR}" stroke-width="0.15"/>',
         # 尺寸线
         f'<line x1="{_n(x_line)}" y1="{_n(y0)}" x2="{_n(x_line)}" y2="{_n(y1)}" '
-        f'stroke="{DIM_COLOR}" stroke-width="0.35"/>',
+        f'stroke="{DIM_COLOR}" stroke-width="0.22"/>',
         # 箭头（两端向外）
-        _arrow(f"{_n(x_line)},{_n(y0)} {_n(x_line - ARROW / 2)},{_n(y0 + ARROW)} "
-               f"{_n(x_line + ARROW / 2)},{_n(y0 + ARROW)}"),
-        _arrow(f"{_n(x_line)},{_n(y1)} {_n(x_line - ARROW / 2)},{_n(y1 - ARROW)} "
-               f"{_n(x_line + ARROW / 2)},{_n(y1 - ARROW)}"),
+        _arrow(f"{_n(x_line)},{_n(y0)} {_n(x_line - ARROW / 4)},{_n(y0 + ARROW)} "
+               f"{_n(x_line + ARROW / 4)},{_n(y0 + ARROW)}"),
+        _arrow(f"{_n(x_line)},{_n(y1)} {_n(x_line - ARROW / 4)},{_n(y1 - ARROW)} "
+               f"{_n(x_line + ARROW / 4)},{_n(y1 - ARROW)}"),
         # 文字（横向，避免旋转带来的转曲差异）
         f'<text x="{_n(text_x)}" y="{_n(cy + TEXT_H / 3)}" font-family="Arial" '
         f'font-size="{TEXT_H}" fill="{TEXT_COLOR}" text-anchor="{text_anchor}">{_esc(label)}</text>',

@@ -44,6 +44,46 @@ def test_page_count_reads_all_pdf_pages(tmp_path):
     assert pdf_pages.page_count(source) == 2
 
 
+def test_new_vector_picker_indexes_leaves_and_previews_without_saving(client,monkeypatch):
+    data(client.post('/api/projects',json={'name':'sample'}))
+    folder=repo.input_dir('sample')
+    source=folder/'demo.svg'
+    source.write_text('''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <defs><clipPath id="cut"><circle cx="10" cy="10" r="10"/></clipPath></defs>
+      <g><rect id="paper" width="200" height="100"/><g transform="translate(10 10)">
+      <path id="letter" fill-rule="evenodd" d="M0 0h20v20H0z M5 5h10v10H5z"/>
+      <rect id="other" clip-path="url(#cut)" width="20" height="20"/></g></g></svg>''')
+    class Engine:
+        def available(self):return True
+        def query_all(self,path):
+            return {'page-0001--paper':(0,0,200,100),'page-0001--letter':(10,10,20,20),
+                    'page-0001--other':(10,10,20,20)}
+        def svg_to_png(self,src,png,*,width):
+            Image.new('RGBA',(200,100)).save(png)
+    monkeypatch.setattr(convert,'get_engine',Engine)
+    item=repo.load('sample')
+    item.inputs.logo_source='input/demo.svg'
+    repo.save('sample',item)
+    saved=data(client.post('/api/projects/sample/convert'))
+    asset=saved['asset']
+    page=asset['pages'][0]
+    assert page['individual'] and len(page['candidates'])==3
+    assert not asset['selected_ids'] and len(list(folder.rglob('*.png')))==1
+    url='/api/projects/sample/asset/preview'
+    payload={'candidate_ids':['page-0001--letter'],'asset_id':asset['id']}
+    response=client.post(url,json=payload)
+    assert response.headers['content-type'].startswith('image/svg+xml')
+    letter,=svg.drawable_elements(ET.fromstring(response.content))
+    assert letter.get('fill-rule')=='evenodd' and letter.get('d').count('M')==2
+    payload['candidate_ids']=['page-0001--other']
+    clipped=ET.fromstring(client.post(url,json=payload).content)
+    assert clipped.find('.//'+NS+'clipPath') is not None
+    assert 'url(#' in next(svg.drawable_elements(clipped)).get('clip-path')
+    payload['asset_id']='stale'
+    assert not client.post(url,json=payload).json()['ok']
+    assert repo.load('sample').revision==saved['revision']
+
+
 def test_grouped_wordmark_is_one_candidate_but_nested_background_is_separate(tmp_path):
     source = tmp_path / 'source.svg'
     source.write_text('''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
@@ -208,6 +248,21 @@ def test_select_candidates_unions_only_their_server_side_objects(client, monkeyp
     assert saved['asset']['selected_ids'] == ['page-0001--word', 'page-0001--mark']
 
 
+def test_optional_selection_size_survives_before_calibration(client,monkeypatch):
+    _,ids=ready_multi_candidate_project(client)
+    def apply(asset,chosen,*args):
+        asset.selected_candidate_ids=chosen
+        return asset,'input/clean.svg','input/clean.png'
+    monkeypatch.setattr(convert,'apply_candidates',apply)
+    endpoint='/api/projects/sample/asset/select'
+    data(client.post(endpoint,json={'candidate_ids':ids,'placement_width_mm':37.5}))
+    assert repo.load('sample').asset.placement_width_mm==37.5
+    assert not client.post(endpoint,json={'candidate_ids':ids,'placement_width_mm':-1}).json()['ok']
+    assert repo.load('sample').asset.placement_width_mm==37.5
+    data(client.post(endpoint,json={'candidate_ids':ids,'placement_width_mm':None}))
+    assert repo.load('sample').asset.placement_width_mm is None
+
+
 def test_apply_candidates_rejects_a_selection_spanning_two_pages(tmp_path):
     asset = Asset(
         id='asset', kind='vector', width=10, height=10,
@@ -249,6 +304,77 @@ def test_svg_rejects_active_and_external_content(tmp_path):
         file.write_text(f'<svg xmlns="http://www.w3.org/2000/svg">{payload}</svg>')
         with pytest.raises(ValueError):
             prepare_svg(file)
+
+
+def test_product_drawing_separates_enclosing_path_and_label_across_guide():
+    def shape(ident,x,y,w,h,straight=False):
+        return dict(id=ident,box=dict(x=x,y=y,w=w,h=h),straight=straight)
+
+    items=[shape('note',5,2,40,5),shape('bag',10,10,160,140),
+           shape('seal',20,20,20,20),shape('art',60,60,60,60),
+           shape('caption',70,126,40,5),shape('guide',122,50,1,80,True),
+           shape('label',124,80,15,10)]
+    objects=classify_objects(items,Rect(x=0,y=0,w=200,h=180))
+    page=assets.group_page_candidates(ET.Element('svg'),objects,page_id='p',page_number=1)
+    assert objects[1].reason=='background'
+    assert objects[5].reason=='dimension'
+    assert sorted(c.object_ids for c in page.candidates)==sorted([[item['id']] for item in items])
+
+
+@pytest.mark.parametrize('scale',[1,.67,.32])
+def test_drawing_frame_follows_outer_guides_at_smaller_scales(scale):
+    def shape(name,x,y,w,h,straight=False):
+        return dict(id=name,box=dict(x=x*scale,y=y*scale,w=w*scale,h=h*scale),straight=straight)
+    shapes=[shape('panel',20,20,220,180),shape('seal',45,36,25,25),
+            shape('mark',80,80,105,99),shape('width',21,205,219,1,True),
+            shape('height',248,23,1,176,True)]
+    page=Rect(w=400,h=300)
+    assert classify_objects(shapes,page)[0].reason=='background'
+    if scale<1:
+        assert classify_objects(shapes[:-1],page)[0].reason is None
+
+
+def test_preview_batch_retries_missing_png_and_cleans_temporary_files(tmp_path):
+    root=ET.fromstring('<svg width="200" height="100"><path id="a"/><path id="b"/></svg>')
+    jobs=[(tmp_path/f'{name}.png',{name},Rect(x=0,y=0,w=w,h=h))
+          for name,w,h in [('a',200,100),('b',1,100)]]
+    calls=[]
+    class Engine:
+        def preview_batch(self,paths):
+            calls.append(len(paths))
+            assert ET.parse(paths[1]).getroot().get('height')=='320'
+            Image.new('RGBA',(320,160)).save(paths[0].with_suffix('.png'))
+        def svg_to_png(self,src,png,*,width):
+            calls.append(width)
+            Image.new('RGBA',(width,320)).save(png)
+    assets._vector_previews(root,jobs,Engine(),320)
+    assert calls==[2,3]
+    assert set(tmp_path.iterdir())=={job[0] for job in jobs}
+    assert len(list(svg.drawable_elements(root)))==2
+
+
+def test_locked_scratch_svg_does_not_discard_preview(tmp_path,monkeypatch):
+    import tempfile
+    monkeypatch.setattr(tempfile,'tempdir',str(tmp_path))
+    target=tmp_path/'project'
+    target.mkdir()
+    root=ET.fromstring('<svg width="20" height="20"><path id="a"/><path id="b"/></svg>')
+    jobs=[(target/f'{name}.png',{name},Rect(w=10,h=10)) for name in ('a','b')]
+    handles=[]
+    class Engine:
+        def preview_batch(self,paths):
+            for path in paths:
+                Image.new('RGBA',(10,10)).save(path.with_suffix('.png'))
+            handles.append(paths[0].open('rb'))
+    try:
+        assets._vector_previews(root,jobs,Engine(),320)
+        assert not Path(handles[0].name).is_relative_to(target)
+        for png,_,_ in jobs:
+            with Image.open(png) as im:
+                im.verify()
+    finally:
+        for handle in handles:
+            handle.close()
 
 
 def test_background_and_measurement_suggestions_do_not_remove_brand_text():
@@ -356,3 +482,21 @@ def test_selected_svg_renders_full_art_for_references_and_percentages(tmp_path,b
         assert image.size==size
         assert image.getbbox()==(0,0,*size)
         assert image.getpixel((size[0]-2,size[1]-2))==(0,0,255,255)
+
+
+@pytest.mark.parametrize("background", ["white", (0, 0, 0, 0)])
+def test_png_selection_preserves_bottom_and_right_after_removing_margins(tmp_path, background):
+    source = tmp_path / 'margin.png'
+    image = Image.new('RGBA', (90, 60), background)
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((12, 12, 52, 47), fill='blue')
+    draw.rectangle((62, 35, 77, 45), fill='red')
+    image.save(source)
+    asset = assets.analyse_source(source, tmp_path / 'analysis', None, tmp_path)
+    ids = [c.id for c in asset.pages[0].candidates if c.box.x >= 12]
+    _, _, preview = assets.apply_candidates(asset, ids, tmp_path, None)
+    with Image.open(tmp_path / preview) as logo:
+        assert logo.size == (66, 36)
+        assert logo.getpixel((0, 35)) == (0, 0, 255, 255)
+        assert logo.getpixel((65, 33)) == (255, 0, 0, 255)
+        assert logo.getpixel((50, 0))[3] == 0

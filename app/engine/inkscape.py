@@ -90,6 +90,17 @@ class InkscapeEngine:
             extras.append(f'--export-width={max(1,min(4096,round(width)))}')
         self._export(svg,png,'png',extras)
 
+    def preview_batch(self,paths):
+        # Only called with fresh temporary SVGs. Missing exports retry individually.
+        result=self._execute(['--export-type=png','--export-background-opacity=0',*paths])
+        for src in paths:
+            png=src.with_suffix('.png')
+            if png.exists():
+                with png.open('rb') as stream:
+                    valid=stream.read(8)==b'\x89PNG\r\n\x1a\n'
+                if result.returncode or not valid:
+                    png.unlink()
+
     def query_all(self,svg):
         process=self._execute([str(Path(svg).resolve()),'--query-all'])
         if process.returncode!=0:

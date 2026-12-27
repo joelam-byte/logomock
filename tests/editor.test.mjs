@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { projectRect, canonicalScheme, resizeAspect, resizeFromHandle, newScheme, reproject, exportReady, History } from '../web/workspace/geometry.mjs';
+import { projectRect, canonicalScheme, resizeAspect, resizeFromHandle, newScheme, reproject, exportReady, margins, setMargin } from '../web/workspace/geometry.mjs';
 import { SaveQueue, runExclusive } from '../web/workspace/persistence.mjs';
 import { SelectionReview } from '../web/workspace/assets.mjs';
 import { Editor } from '../web/workspace/editor.mjs';
@@ -80,8 +80,14 @@ test('calibration edits preserve physical size and offset',()=>{
  const p=fixture(); p.schemes=[{id:'s',frame_id:'f',size_mm:{w:40,h:20},offset_mm:{left:15,bottom:25}}]; p.calibration.width_mm=150;
  const q=reproject(p); assert.deepEqual(q.schemes[0].logo_px,{x:90,y:460,w:160,h:80}); assert.equal(q.schemes[0].size_mm.w,40);
 });
-test('history commits a whole gesture once and clears redo on a new edit',()=>{
- const h=new History({x:0});h.commit({x:50}); assert.deepEqual(h.undo(),{x:0}); assert.deepEqual(h.redo(),{x:50});h.undo();h.commit({x:20});assert.equal(h.canRedo,false);
+test('four margins stay complementary when editing either side',()=>{
+ const s={offset_mm:{left:25,bottom:15},size_mm:{w:45,h:20}},f={w:420,h:200};
+ setMargin(s,f,2,'right',20);
+ setMargin(s,f,2,'top',12.5);
+ assert.deepEqual(margins(s,f,2),{left:145,right:20,top:12.5,bottom:67.5});
+ s.placement_locked=true;
+ setMargin(s,f,2,'left',0);
+ assert.equal(margins(s,f,2).right,165);
 });
 test('export rejects legacy assets and invalid or zero sized geometry',()=>{
  const p=fixture();p.schemes=[newScheme(p,'f','s')];assert.equal(exportReady(p),true);p.asset=null;assert.equal(exportReady(p),false);p.asset={selected_ids:['a']};p.schemes[0].size_mm.w=0;assert.equal(exportReady(p),false);
@@ -127,4 +133,18 @@ test('image load notifies thumbnail rendering after the current image dimensions
   images[1].naturalWidth=1600;images[1].naturalHeight=600;images[1].onload();
   assert.deepEqual(sizes,[{w:1600,h:600}]);
  }finally{globalThis.Image=OriginalImage;}
+});
+
+test('legacy logo lock is ignored while frame locks remain independent',()=>{
+ const p=fixture(),s=newScheme(p,'f','active');
+ p.schemes=[s];
+ s.placement_locked=true;
+ p.calibration.locked=true;
+ const locked=(kind,id)=>Editor.prototype.isLocked(p,{kind,id});
+ assert.equal(locked('scheme',s.id),false);
+ assert.ok(locked('product','product'));
+ assert.equal(locked('frame','f'),false);
+ p.frames[0].locked=true;
+ assert.ok(locked('frame','f'));
+ assert.equal(locked('scheme',s.id),false);
 });

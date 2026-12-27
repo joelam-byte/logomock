@@ -28,16 +28,30 @@ export function resizeFromHandle(rect,handle,delta,aspect,lockAspect) {
  const w=Math.max(minimum,original.w+(west?-delta.x:delta.x)),h=w/ratio;
  return {x:west?original.x+original.w-w:original.x,y:north?original.y+original.h-h:original.y,w,h};
 }
+export function placementSize(p,aspect,width=null,fitSource=false,frame=p.frames?.[0]){
+ const ppm=ppmOf(p),area=validRect(frame)?frame:p.calibration?.product_frame;
+ const maxW=ppm?area.w/ppm:Infinity,maxH=ppm?area.h/ppm:Infinity;
+ const limit=Math.min(maxW,maxH*aspect);
+ const requested=width??Math.min(50,maxW*.5,limit);
+ const w=fitSource?Math.min(requested,limit):requested;
+ return {w,h:w/aspect,oversized:w>limit+1e-6};
+}
 export function newScheme(p,frameId,id=crypto.randomUUID()) {
  const ppm=ppmOf(p),f=p.frames.find(f=>f.id===frameId);if(!ppm||!validRect(f))return null;
- const aspect=p.asset?.width/p.asset?.height || 2,w=Math.min(50,f.w/ppm*.5),h=w/aspect;
+ const aspect=p.asset?.width/p.asset?.height || 2;
+ const {w,h,oversized}=placementSize(p,aspect,p.asset?.placement_width_mm,p.asset?.fit_source,f);
+ if(oversized)return null;
  const s={id,frame_id:f.id,size_mm:{w,h},offset_mm:{left:(f.w/ppm-w)/2,bottom:(f.h/ppm-h)/2},color:'original',lock_aspect:true};return {...s,logo_px:projectRect(s,f,ppm)};
 }
 export function reproject(p) {const q=copy(p),ppm=ppmOf(q);if(!ppm)return q;q.schemes=(q.schemes||[]).map(s=>{const f=q.frames.find(f=>f.id===s.frame_id);if(!validRect(f))return s;const canonical=s.size_mm&&s.offset_mm?s:canonicalScheme(s,f,ppm);return {...canonical,logo_px:projectRect(canonical,f,ppm)};});return q;}
 export function exportReady(p) {const ppm=ppmOf(p);return Boolean(ppm&&p.asset?.selected_ids?.length&&p.inputs?.logo_preview&&p.schemes?.length&&p.schemes.every(s=>positive(s.size_mm?.w)&&positive(s.size_mm?.h)&&Number.isFinite(s.offset_mm?.left)&&Number.isFinite(s.offset_mm?.bottom)&&validRect(p.frames.find(f=>f.id===s.frame_id))&&validRect(s.logo_px)));}
-export class History {
- constructor(initial){this.entries=[copy(initial)];this.index=0;}
- get canUndo(){return this.index>0;} get canRedo(){return this.index<this.entries.length-1;}
- commit(value){if(JSON.stringify(value)===JSON.stringify(this.entries[this.index]))return;this.entries.splice(this.index+1);this.entries.push(copy(value));if(this.entries.length>80)this.entries.shift();this.index=this.entries.length-1;}
- undo(){if(this.canUndo)this.index--;return copy(this.entries[this.index]);} redo(){if(this.canRedo)this.index++;return copy(this.entries[this.index]);}
+export function margins(s,frame,ppm){
+ const {left,bottom}=s.offset_mm;
+ return {left,right:frame.w/ppm-s.size_mm.w-left,top:frame.h/ppm-s.size_mm.h-bottom,bottom};
+}
+export function setMargin(s,frame,ppm,edge,value){
+ if(!positive(ppm)||!Number.isFinite(value))return;
+ if(edge==='right')s.offset_mm.left=frame.w/ppm-s.size_mm.w-value;
+ else if(edge==='top')s.offset_mm.bottom=frame.h/ppm-s.size_mm.h-value;
+ else if(edge==='left'||edge==='bottom')s.offset_mm[edge]=value;
 }

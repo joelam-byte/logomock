@@ -11,7 +11,7 @@ from PIL import Image
 
 from app.config import get_engine
 from app.routers import project
-from app.services import customer_export, placement_png, placement_svg, selection_png, spec_svg
+from app.services import proof_pdf, customer_export, placement_png, placement_svg, selection_png, spec_svg
 from app.services import version_store as versions
 from app.services.errors import AppError,INVALID_PAYLOAD,ENGINE_NOT_FOUND
 from app.services.geometry import normalize_geometry,validate_export
@@ -58,6 +58,8 @@ def export_customer_confirmation(name: str, payload: dict):
 def export_version_production_files(name: str, version_id: str):
     """Create the three factory files from one immutable customer-confirmed version."""
     manifest, source = versions.load_version(name, version_id)
+    if source.asset and source.asset.kind == 'raster':
+        raise AppError(INVALID_PAYLOAD, '图片 Logo 仅用于效果图。制作生产文件请换用矢量 Logo 后重新生成确认图。')
     snapshot = normalize_geometry(source)
     scheme = require_single_active_scheme(snapshot)
     validate_export(snapshot, [scheme])
@@ -92,7 +94,14 @@ def export_version_production_files(name: str, version_id: str):
         size_pdf = staging / 'Logo尺寸稿.pdf'
         placement = staging / '印刷定位图.png'
         size_svg.write_text(spec_svg.build(logo, scheme), encoding='utf-8')
-        engine.svg_to_pdf(size_svg, size_pdf, text_to_path=True)
+        if scheme.color == 'white':
+            proof = staging / 'proof.svg'
+            proof.write_text(spec_svg.build(logo, scheme, proof=True), encoding='utf-8')
+            engine.svg_to_pdf(proof, size_pdf, text_to_path=True)
+            proof.unlink()
+            proof_pdf.add_backing(size_pdf)
+        else:
+            engine.svg_to_pdf(size_svg, size_pdf, text_to_path=True)
         frame = next(frame for frame in snapshot.frames if frame.id == scheme.frame_id)
         placement_png.render(
             bag,
@@ -130,6 +139,10 @@ def export_project(name:str,payload:dict):
     formats=payload.get('formats',['png','svg','pdf'])
     if not isinstance(formats,list) or not formats or any(f not in {'png','svg','pdf'} for f in formats):
         raise AppError(INVALID_PAYLOAD,'请选择 PNG、SVG 或 PDF 输出格式')
+    if snapshot.asset and snapshot.asset.kind == 'raster' and formats != ['png']:
+        if 'png' not in formats:
+            raise AppError(INVALID_PAYLOAD, '图片 Logo 仅用于效果图')
+        formats = ['png']
     wanted=payload.get('scheme_ids',[])
     if not isinstance(wanted,list) or any(not isinstance(s,str) for s in wanted):
         raise AppError(INVALID_PAYLOAD,'方案选择格式无效')

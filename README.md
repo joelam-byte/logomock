@@ -1,60 +1,44 @@
-# LogoMock · 内部印标工作台 V1
+# LogoMock 1.1.0 · 印标工作台
 
-给业务员日常制作产品印标效果图的本地工具。它不会上传客户素材；产品图、Logo、任务草稿和版本都保存在使用者电脑上。
+在 Windows 电脑上制作客户确认图，并按客户选定的历史版本导出生产文件。产品图、Logo、草稿和版本记录都保存在本机。
 
-## 打开应用
+[下载 Windows x64 便携包](https://github.com/joelam-byte/logomock/releases/tag/v1.1.0) · [版本更新记录](CHANGELOG.md) · [安装与使用说明](docs/安装与使用说明.txt) · [产品路线图](ROADMAP.md)
 
-发布包中双击 `run.bat`。`LogoMock.exe` 已包含 Python，使用者不需要另装 Python。应用会启动浏览器中的本地工作台；服务只监听 `127.0.0.1`。
+## 首次运行与升级
 
-请把整个发布包解压到有写入权限的文件夹，例如 `D:\LogoMock`，不要放在 `Program Files`，也不要在压缩包预览中直接运行。项目数据默认保存于同目录的 `projects/`，请定期备份。
+1. 在发布页下载 **LogoMock-v1.1.0-Windows-x64.zip**，完整解压到可写目录。保留 LogoMock 文件夹内的 `_internal`，双击 **LogoMock.exe**。无需另装 Python。
+2. 分析矢量文件和导出生产 PDF 需要单独安装 [Inkscape](https://inkscape.org/release/)。本版用 1.4.4 验证。若工作台未识别，请在设置中填写 `C:\Program Files\Inkscape\bin\inkscape.exe` 或实际安装路径。
+3. 运行时保留控制窗口。浏览器通过本机地址 `127.0.0.1` 访问工作台。退出前确认草稿已保存。
 
-## 日常制作流程
+**从旧版升级**时，关闭程序并备份旧版的 `projects` 文件夹。把新版解压到新目录，首次启动前将备份复制到新版 EXE 旁。若目标已有任务，请先分别备份，避免覆盖同名任务。使用自定义数据目录时，可继续用 `--data-dir` 指定原目录。
 
-1. 新建任务，或从左侧打开一条已有任务。
-2. 导入产品图，再导入客户 Logo。
-3. 点击“分析 Logo”，在页面卡片中勾选需要使用的内容，右侧预览确认后使用。无需认识文件内部的图层或对象名称。
-4. 按原有方式在产品图上画产品尺寸框，输入产品实际宽度（mm），再画印标区域。
-5. 拖动 Logo 或八个控制点调整位置和大小；右侧可直接输入宽高（mm）、切换比例锁定、选原色/黑色/白色/深灰。
-6. 点击“生成客户确认图”，选择保存位置。每次只生成一张 PNG：产品图、Logo 和数值 `宽 × 高 mm`；不会带编辑框、参考线、版本号或颜色说明。
-7. 客户稍后反馈时，打开任务的“版本记录”，选中此前版本并点击“从此版本继续编辑”；调整后再次生成确认图，即形成下一版。
+## 从产品图到客户确认图
 
-当前 V1 始终只保留一个正在编辑的 Logo 放置，不会在界面里出现多套方案或多份重复导出文件。
+1. 从顶部新建或打开任务。导入 PNG、JPG、JPEG 或 WebP 产品图，框出产品范围，填写实物宽度（毫米），锁定产品框。
+2. 导入 Logo 并分析。矢量稿支持 SVG、PDF、启用了 PDF 兼容选项的 AI。多页原稿按页选择，完整框入所需图形，可追加、按 Alt 框选扣除或在选择窗口撤销。留意底色和尺寸标注是否混入预览。
+3. 按需要填写印刷宽度或高度，也可以采用可识别的原稿选区尺寸。客户只标注局部宽度时，在右侧选中该部分并输入尺寸，软件按比例换算整体。请核对客户标注。
+4. 绘制印标区域或复用产品框，锁定区域后放置 Logo。用画布拖动或输入距左、距右、距顶、距底的毫米数定位。修改一边时另一边联动，调整尺寸时保留左、底边距。
+5. 点击 **生成客户确认图**。工作台显示版号并保持编辑状态，点击 **打开文件夹** 查看结果。每次生成一张带 Logo 宽高的 PNG，保存在 `projects/<任务名>/output/customer-confirmations/`。继续修改并生成即可建立下一版。
 
-## Logo 文件兼容性与清理
+草稿自动保存，工作台没有全局撤销。编辑草稿不会改动已存档版本。通过 **版本记录 → 从此版本继续编辑** 可恢复旧版，确认后将替换当前草稿。
 
-- 产品图：PNG、JPG、JPEG、WebP。
-- Logo：SVG、PDF、PDF 兼容的 AI，以及 PNG、JPG、JPEG、WebP。
-- SVG / PDF / AI 的分析需要另装 Inkscape。AI 必须由 Illustrator 以“创建 PDF 兼容文件”方式保存；原生、非 PDF 兼容的 AI 无法可靠读取。
-- PDF 或 PDF 兼容 AI 中能读取到的页面都会呈现为页面卡片，不只读取第一页。Logo 内已组合的字标会尽量作为一个候选整体；背景、尺寸标注和其他独立内容可不勾选。
+## 交付生产文件
 
-自动清理是可撤销的初步分析，不是对 Logo 语义的保证。业务员应在右侧预览中确认：只勾选需要的 Logo，排除背景、尺寸标注和无关图形。复杂蒙版、标注与 Logo 连在一起、或照片式背景仍可能需要客户提供更干净的源文件。
+在版本记录中选中客户确认的矢量版本，导出 1∶1 尺寸稿 PDF、SVG 和印刷定位 PNG。定位图标注宽、高及两个方向的最近边距。PNG、JPG、JPEG、WebP 格式的 Logo 仅支持客户确认图和版本存档。
 
-## 客户确认图与版本
+**白色 Logo 制稿**时，SVG 内的灰底和标注是独立图形，生产前须删除。PDF 校对层默认关闭打印，实际输出前请用工厂软件核实背景、标注和 100% 打印尺寸。重新导出同一版本前请另存需要保留的旧生产文件。
 
-生成客户确认图会先保存当前草稿，再让你选择 PNG 保存位置。成功保存后，软件会自动建立一个内部版本；版本记录用于查看、恢复和管理历史。
+## 开发与构建
 
-- 删除版本只删除软件内部存档，不会删除已经发给客户的 PNG。
-- 恢复版本会替换当前草稿，恢复后的内容仍可继续编辑。
-- 日常编辑会自动保存；即使退出应用，未导出的任务也会保留在本机。
-
-## Inkscape：推荐安装版
-
-发布包不包含 Inkscape。对外分享时，推荐“LogoMock 绿色版 + 官方稳定版 Inkscape 64 位 MSI 安装版”，而不是把体积很大的便携 Inkscape 一并塞进发布包。
-
-从 [Inkscape 官方下载页](https://inkscape.org/release/) 安装 Windows 64 位 **Windows Installer Package (MSI)**。首次使用后，在工作台“设置”中确认 Inkscape 已就绪；若未自动识别，选择 `C:\Program Files\Inkscape\bin\inkscape.exe`。便携版仅适用于无法安装软件、离线/U 盘使用或需并存多个版本的情形。
-
-完整的分享、首次配置和故障排查见[绿色版使用说明](./docs/绿色版使用说明.md)。
-
-
-## 开发 / 构建
-
-Windows Python 3.13（当前验证版本）：
+在 Windows 上使用含 Tk 的 Python 3.13、Node.js 24 和 Inkscape。于仓库根目录运行以下 PowerShell 命令。
 
 ```powershell
+py -3.13 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
-.\.venv\Scripts\python.exe -m pytest tests -q
-node --test tests/editor.test.mjs tests/ui-state.test.mjs
+.\.venv\Scripts\python.exe -m pip check
+.\.venv\Scripts\python.exe -B -m pytest tests -q -rs
+node --test tests/editor.test.mjs tests/ui-state.test.mjs tests/source-size.test.mjs
 .\build.bat
 ```
 
-构建结果为 `dist/LogoMock/LogoMock.exe`；发布时将整个 `dist/LogoMock/` 文件夹与 `run.bat` 一同打包。开发时可用 `launcher.py --headless --port 8018 --data-dir <独立目录>` 启动；也支持 `LOGOMOCK_DATA_DIR`、`LOGOMOCK_INKSCAPE` 环境变量。
+开发时运行 `.\.venv\Scripts\python.exe -B launcher.py --data-dir .\_qa --port 0`。构建结果在 `dist/LogoMock/`，分发时保留整个目录，排除本机配置、任务和客户素材。
